@@ -1,0 +1,118 @@
+name: Build & Verify Flat KV Pool
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [ published ]
+
+env:
+  PINNED_LLAMA_COMMIT: d2413cefa0463c8ca4750225398f711067d46bd1
+
+jobs:
+  verify-claims-and-patch:
+    name: Verify claims, patch apply & CPU unit tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify pre-registered claims, SHA-256 digests, privacy & mutation audit
+        run: |
+          python3 -B reproduce.py
+          python3 -B scripts/run_mutation_audit.py
+
+      - name: Build CPU reference & run bit-exact unit tests
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          chmod +x scripts/build-linux.sh
+          ./scripts/build-linux.sh --cpu-only --dir "${{ runner.temp }}/llama-cpu"
+
+  build-linux-cuda:
+    name: Build Linux CUDA (sm_75;80;86;89;90)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA Toolkit & Ninja
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update && sudo apt-get install -y cuda-toolkit-12-8
+          echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
+
+      - name: Build portable CUDA binaries & run CPU tests
+        run: |
+          chmod +x scripts/build-linux.sh
+          ./scripts/build-linux.sh --arch "75;80;86;89;90" --dir "${{ runner.temp }}/llama-cuda"
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          OUT_TAR="${{ github.workspace }}/flat-kv-pool-linux-cuda-x64.tar.gz"
+          (
+            cd "${{ runner.temp }}/llama-cuda/build/bin"
+            shopt -s nullglob
+            libs=(libggml*.so* libllama*.so*)
+            tar -czf "${OUT_TAR}" llama-server llama-cli test-flat-kv-pool test-flat-kv-pool-cuda "${libs[@]}"
+          )
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flat-kv-pool-linux-cuda-x64
+          path: flat-kv-pool-linux-cuda-x64.tar.gz
+
+  build-windows-cuda:
+    name: Build Windows CUDA (sm_75;80;86;89;90)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA Toolkit
+        uses: Jimver/cuda-toolkit@v0.2.21
+        with:
+          cuda: "12.8.0"
+          sub-packages: '["nvcc","cublas_dev","cudart","curand_dev"]'
+
+      - name: Build portable CUDA binaries & run CPU tests
+        shell: pwsh
+        run: |
+          .\scripts\build-windows.ps1 -Arch "75;80;86;89;90" -WorkDir "${{ runner.temp }}\llama-cuda"
+
+      - name: Package release zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "${{ runner.temp }}\llama-cuda\build\bin\Release\*.exe","${{ runner.temp }}\llama-cuda\build\bin\Release\*.dll" -DestinationPath flat-kv-pool-windows-cuda-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flat-kv-pool-windows-cuda-x64
+          path: flat-kv-pool-windows-cuda-x64.zip
+
+  build-linux-vulkan-compat:
+    name: Build Linux Vulkan compatibility check (graceful fallback)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK headers & Ninja
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build libvulkan-dev glslc
+
+      - name: Verify clean Vulkan compile & CPU reference unit tests
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/llama.cpp.git "${{ runner.temp }}/llama-vk"
+          git -C "${{ runner.temp }}/llama-vk" checkout "${PINNED_LLAMA_COMMIT}"
+          git -C "${{ runner.temp }}/llama-vk" apply --check "${{ github.workspace }}/patches/flat-kv-pool-b13526.patch"
+          git -C "${{ runner.temp }}/llama-vk" apply "${{ github.workspace }}/patches/flat-kv-pool-b13526.patch"
+          cmake -S "${{ runner.temp }}/llama-vk" -B "${{ runner.temp }}/llama-vk/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DGGML_VULKAN=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_TESTS=ON
+          cmake --build "${{ runner.temp }}/llama-vk/build" --target llama-server llama-cli test-flat-kv-pool -j "$(nproc)"
+          "${{ runner.temp }}/llama-vk/build/bin/test-flat-kv-pool"

@@ -1,0 +1,50 @@
+[
+  {
+    "file": "humaneval.jsonl.gz",
+    "url": "https://raw.githubusercontent.com/openai/human-eval/master/data/HumanEval.jsonl.gz",
+    "license": "MIT",
+    "source": "openai/human-eval",
+    "bytes": 44877,
+    "sha256": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef"
+  },
+  {
+    "file": "gsm8k_test.jsonl",
+    "url": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl",
+    "license": "MIT",
+    "source": "openai/grade-school-math",
+    "bytes": 749738,
+    "sha256": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14"
+  },
+  {
+    "file": "pg2701_moby_dick.txt",
+    "url": "https://www.gutenberg.org/cache/epub/2701/pg2701.txt",
+    "license": "Public Domain",
+    "source": "Project Gutenberg #2701 (Moby-Dick)",
+    "bytes": 1276315,
+    "sha256": "b5e88b71a1cda068e9ab1d94344c9d932338ba6da1a66def97a1aecd9cfcc87d"
+  },
+  {
+    "file": "pg1342_pride_prejudice.txt",
+    "url": "https://www.gutenberg.org/cache/epub/1342/pg1342.txt",
+    "license": "Public Domain",
+    "source": "Project Gutenberg #1342 (Pride and Prejudice)",
+    "bytes": 772479,
+    "sha256": "db9ada266958b1876bb95abedc2e9531813daafcb2ff9c6cf1218d1bfe856883"
+  },
+  {
+    "file": "pg84_frankenstein.txt",
+    "url": "https://www.gutenberg.org/cache/epub/84/pg84.txt",
+    "license": "Public Domain",
+    "source": "Project Gutenberg #84 (Frankenstein)",
+    "bytes": 448885,
+    "sha256": "2b97b7f8aad508649481d8dd4f6b54f9b965ddb3ba634e9151c815f537b49e42"
+  },
+  {
+    "file": "arc_challenge_test_30.json",
+    "url": "https://datasets-server.huggingface.co/rows?dataset=allenai/ai2_arc&config=ARC-Challenge&split=test&offset=0&length=30",
+    "license": "CC-BY-SA-4.0",
+    "source": "allenai/ai2_arc (ARC-Challenge test)",
+    "bytes": 13909,
+    "sha256": "01b9e1bf46c380ff088c0f4f2cd508c3535aa234418516bb75847987a3f09ca6"
+  }
+]
