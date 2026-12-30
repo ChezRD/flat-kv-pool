@@ -1,5 +1,21 @@
 # Flat KV Pool (`--flat-kv-pool`) for `llama.cpp`
 
+**Reduce video memory (VRAM) growth on long chats and documents for supported sparse-attention models on NVIDIA GPUs, freeing space for longer context or more cached model experts when your system has enough RAM and GPU headroom.**
+
+## What This Does (In Plain English)
+
+When you paste a huge prompt into a local AI model (a full codebase, a book, or a 128K to 512K conversation), `llama.cpp` normally keeps the entire conversation memory (the **KV cache**) on your graphics card. That memory grows linearly with length, quickly crowding out model weights on 6 GB to 24 GB cards and slowing everything down.
+
+**Flat KV Pool** adds one opt-in flag (`--flat-kv-pool`) to `llama.cpp` for sparse-attention models such as `Qwen4-35B-A3B` (and falls back safely when a model, backend, or memory budget is unsupported):
+
+- **Keeps GPU conversation memory flat:** Only the small chunks of old context the model actively looks at stay in fast GPU video memory (VRAM). The full archive sits in normal system RAM (zero SSD writes).
+- **Shrinks KV buffers so you can reinvest in speed:** Cutting the GPU KV and total buffers by **1.1 GiB at 128K** and **1.9 GiB at 256K** (both vs stock `q8_0/q4_0`) lets you put more model experts in GPU memory (`--moe-cache-mib`). On a 10 GB RTX 3080, that reinvested 128K setup wrote **22% faster** than stock (with **+249 MiB** net free VRAM after reinvestment), and our 256K `q8_0/q4_0` setup wrote **37% faster** in median speed than the older `q4_0/q4_0` baseline binary (a full config-to-config comparison whose 5-run 95% confidence intervals narrowly overlap; exact numbers below).
+- **Bit-exact math, honest trade-offs:** Every CUDA unit test matches full-VRAM attention bit-for-bit (`0.000e+00` max error across 3 GPU architectures). The catch: reading a brand-new huge prompt the very first time is **13% to 23% slower** (streaming from system RAM), and acceleration is currently for NVIDIA CUDA (`sm_75+`, RTX 20-series and newer) and CPU only.
+
+---
+
+## Measured Headline Numbers & Limits
+
 > **Headline Result (RTX 3080 10 GB, Windows 11, `Qwen4-35B-A3B Q4_K_M` + DFlash-2, `n=5` repeats, `0` excluded):**
 > Offloading QSA cold KV to pinned host RAM (`CUDA_Host`) caps 128K -> 256K GPU KV+IDX+pool growth to **`+341.25 MiB` (`24.73%`)**, saving `-905.34 MiB` KV+pool (`-1,137.34 MiB` total buffer) at 128K and `-1,944.09 MiB` vs 256K `q8_0/q4_0`. Reinvesting freed VRAM into `--moe-cache-mib` yields **`56.22`** vs **`45.92 tok/s`** (`+22.4%`) at 128K and **`38.13`** (`q8/q4`) vs **`27.87 tok/s`** (`q4/q4`, `+36.8%`) at 256K (`0.000e+00` CUDA unit-test error; [raw JSON](evidence/paper-bench.json)).
 >
