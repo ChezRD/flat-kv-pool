@@ -55,17 +55,25 @@ jobs:
             cuda-nvcc-12-8 \
             cuda-cudart-dev-12-8 \
             cuda-driver-dev-12-8 \
+            cuda-nvml-dev-12-8 \
             libcublas-dev-12-8 \
             cuda-cccl-12-8 \
             libcurand-dev-12-8
+          for hdr in cuda_runtime.h cuda.h cublas_v2.h cublasLt.h cub/cub.cuh nvml.h; do
+            test -f "/usr/local/cuda-12.8/targets/x86_64-linux/include/${hdr}" || { echo "Missing CUDA header: ${hdr}" >&2; exit 1; }
+          done
+          sudo ln -sf /usr/local/cuda-12.8/targets/x86_64-linux/lib/stubs/libcuda.so \
+            /usr/local/cuda-12.8/targets/x86_64-linux/lib/stubs/libcuda.so.1
           echo "/usr/local/cuda-12.8/bin" >> "$GITHUB_PATH"
           echo "CUDA_PATH=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
           echo "CUDAToolkit_ROOT=/usr/local/cuda-12.8" >> "$GITHUB_ENV"
+          echo "LDFLAGS=-Wl,--allow-shlib-undefined" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/usr/local/cuda-12.8/targets/x86_64-linux/lib:/usr/local/cuda-12.8/targets/x86_64-linux/lib/stubs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: Build portable CUDA binaries & run CPU tests
         run: |
           chmod +x scripts/build-linux.sh
-          ./scripts/build-linux.sh --arch "75;80;86;89;90" --dir "${{ runner.temp }}/llama-cuda"
+          ./scripts/build-linux.sh --arch "75-real;80-real;86-real;89-real;90" --dir "${{ runner.temp }}/llama-cuda"
 
       - name: Package release archive
         shell: bash
@@ -94,29 +102,49 @@ jobs:
         uses: Jimver/cuda-toolkit@v0.2.21
         with:
           cuda: "12.8.0"
-          sub-packages: '["nvcc","cudart","cublas","cublas_dev","curand_dev","thrust","visual_studio_integration"]'
+          sub-packages: '["nvcc","cudart","cublas","cublas_dev","curand_dev","thrust","nvml_dev"]'
 
-      - name: Ensure Visual Studio CUDA BuildCustomizations
+      - name: Verify CUDA headers, MSVC & Ninja
         shell: pwsh
         run: |
           $cudaPath = $env:CUDA_PATH
           if (-not $cudaPath) { $cudaPath = "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}" }
-          $src = Join-Path $cudaPath "extras\visual_studio_integration\MSBuildExtensions"
-          $dst = Join-Path $env:ProgramFiles "Microsoft Visual Studio\2022\Enterprise\MSBuild\Microsoft\VC\v170\BuildCustomizations"
-          if ((Test-Path $src) -and (Test-Path $dst) -and (-not (Test-Path (Join-Path $dst "CUDA 12.8.props")))) {
-            Copy-Item -Path (Join-Path $src "*") -Destination $dst -Force
+          foreach ($hdr in @("cuda_runtime.h", "cuda.h", "cublas_v2.h", "cublasLt.h", "nvml.h")) {
+            $p = Join-Path $cudaPath "include\$hdr"
+            if (-not (Test-Path $p)) { throw "Missing CUDA header: $p" }
           }
-          Get-ChildItem $dst -Filter "CUDA*" | Select-Object Name
+          if (-not ((Test-Path (Join-Path $cudaPath "include\cub\cub.cuh")) -or (Test-Path (Join-Path $cudaPath "include\cccl\cub\cub.cuh")))) {
+            throw "Missing CUB/CCCL header under $cudaPath\include"
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = $null
+          if (Test-Path $vswhere) {
+            $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          }
+          if (-not $vsPath) { $vsPath = Join-Path $env:ProgramFiles "Microsoft Visual Studio\2022\Enterprise" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvarsall.bat not found at $vcvars" }
+          "VCVARSALL=$vcvars" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y
+            if ($LASTEXITCODE -ne 0) { throw "Failed to install ninja" }
+          }
 
       - name: Build portable CUDA binaries & run CPU tests
-        shell: pwsh
+        shell: cmd
         run: |
-          .\scripts\build-windows.ps1 -Arch "75;80;86;89;90" -WorkDir "${{ runner.temp }}\llama-cuda"
+          call "%VCVARSALL%" x64
+          if errorlevel 1 exit /b %errorlevel%
+          set CMAKE_GENERATOR=Ninja
+          pwsh -NoProfile -File .\scripts\build-windows.ps1 -Arch "75-real;80-real;86-real;89-real;90" -WorkDir "%RUNNER_TEMP%\llama-cuda"
+          if errorlevel 1 exit /b %errorlevel%
 
       - name: Package release zip
         shell: pwsh
         run: |
-          Compress-Archive -Path "${{ runner.temp }}\llama-cuda\build\bin\Release\*.exe","${{ runner.temp }}\llama-cuda\build\bin\Release\*.dll" -DestinationPath flat-kv-pool-windows-cuda-x64.zip
+          $binDir = Join-Path "${{ runner.temp }}" "llama-cuda\build\bin\Release"
+          if (-not (Test-Path $binDir)) { $binDir = Join-Path "${{ runner.temp }}" "llama-cuda\build\bin" }
+          Compress-Archive -Path "$binDir\*.exe","$binDir\*.dll" -DestinationPath flat-kv-pool-windows-cuda-x64.zip
 
       - uses: actions/upload-artifact@v4
         with:
