@@ -13,7 +13,8 @@ param(
     [string]$Arch = "native",
     [string]$WorkDir = (Join-Path (Get-Location) "llama.cpp-flat-kv"),
     [int]$Jobs = [Environment]::ProcessorCount,
-    [switch]$CpuOnly
+    [switch]$CpuOnly,
+    [switch]$Portable
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,6 +58,9 @@ $CmakeArgs = @(
     "-DLLAMA_BUILD_TESTS=ON",
     "-DLLAMA_BUILD_EXAMPLES=OFF"
 )
+if ($Portable) {
+    $CmakeArgs += @("-DGGML_NATIVE=OFF", "-DLLAMA_OPENSSL=OFF")
+}
 
 $Targets = @("llama-server", "llama-cli", "test-flat-kv-pool")
 $HasNvcc = $null -ne (Get-Command nvcc -ErrorAction SilentlyContinue)
@@ -78,15 +82,27 @@ if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 Write-Host "==> [4/4] Running Flat KV Pool unit tests"
 $TestBin = Join-Path $BuildDir "bin\Release\test-flat-kv-pool.exe"
 if (-not (Test-Path $TestBin)) { $TestBin = Join-Path $BuildDir "bin\test-flat-kv-pool.exe" }
+if ((-not $CpuOnly) -and $env:CUDA_PATH -and (Test-Path $env:CUDA_PATH)) {
+    foreach ($sub in @("bin", "bin\x64", "bin\x86_64")) {
+        $cand = Join-Path $env:CUDA_PATH $sub
+        if ((Test-Path $cand) -and ($env:PATH -notlike "*$cand*")) {
+            $env:PATH = "$cand;$env:PATH"
+        }
+    }
+}
 & $TestBin
-if ($LASTEXITCODE -ne 0) { throw "CPU unit tests failed" }
+if ($LASTEXITCODE -ne 0) {
+    throw ("CPU unit tests failed (exit code {0} / 0x{1:X8})" -f $LASTEXITCODE, ($LASTEXITCODE -band 0xFFFFFFFF))
+}
 
 $CudaTestBin = Join-Path (Split-Path -Parent $TestBin) "test-flat-kv-pool-cuda.exe"
 if ((Test-Path $CudaTestBin) -and ($null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue))) {
     nvidia-smi -L 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) {
         & $CudaTestBin
-        if ($LASTEXITCODE -ne 0) { throw "CUDA unit tests failed" }
+        if ($LASTEXITCODE -ne 0) {
+            throw ("CUDA unit tests failed (exit code {0} / 0x{1:X8})" -f $LASTEXITCODE, ($LASTEXITCODE -band 0xFFFFFFFF))
+        }
     }
 }
 

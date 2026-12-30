@@ -104,7 +104,7 @@ jobs:
           cuda: "12.8.0"
           sub-packages: '["nvcc","cudart","cublas","cublas_dev","curand_dev","thrust","nvml_dev"]'
 
-      - name: Verify CUDA headers, MSVC & Ninja
+      - name: Verify CUDA headers, runtime DLLs, MSVC & Ninja
         shell: pwsh
         run: |
           $cudaPath = $env:CUDA_PATH
@@ -116,6 +116,17 @@ jobs:
           if (-not ((Test-Path (Join-Path $cudaPath "include\cub\cub.cuh")) -or (Test-Path (Join-Path $cudaPath "include\cccl\cub\cub.cuh")))) {
             throw "Missing CUB/CCCL header under $cudaPath\include"
           }
+          $cudaBin = $null
+          foreach ($cand in @((Join-Path $cudaPath "bin"), (Join-Path $cudaPath "bin\x64"))) {
+            if (Test-Path (Join-Path $cand "cudart64_12.dll")) { $cudaBin = $cand; break }
+          }
+          if (-not $cudaBin) { throw "Missing cudart64_12.dll under $cudaPath\bin" }
+          foreach ($dll in @("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")) {
+            $dp = Join-Path $cudaBin $dll
+            if (-not (Test-Path $dp)) { throw "Missing CUDA runtime DLL: $dp" }
+          }
+          "CUDA_BIN_DIR=$cudaBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $cudaBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = $null
           if (Test-Path $vswhere) {
@@ -135,9 +146,19 @@ jobs:
         run: |
           call "%VCVARSALL%" x64
           if errorlevel 1 exit /b %errorlevel%
+          set "PATH=%CUDA_BIN_DIR%;%PATH%"
           set CMAKE_GENERATOR=Ninja
-          pwsh -NoProfile -File .\scripts\build-windows.ps1 -Arch "75-real;80-real;86-real;89-real;90" -WorkDir "%RUNNER_TEMP%\llama-cuda"
-          if errorlevel 1 exit /b %errorlevel%
+          set "LDFLAGS=/DELAYLOAD:nvcuda.dll delayimp.lib"
+          pwsh -NoProfile -File .\scripts\build-windows.ps1 -Arch "75-real;80-real;86-real;89-real;90" -WorkDir "%RUNNER_TEMP%\llama-cuda" -Portable
+          set "RC=%errorlevel%"
+          if "%RC%"=="0" goto :win_build_ok
+          set "TEST_BIN=%RUNNER_TEMP%\llama-cuda\build\bin\test-flat-kv-pool.exe"
+          set "CUDA_DLL=%RUNNER_TEMP%\llama-cuda\build\bin\ggml-cuda.dll"
+          if exist "%TEST_BIN%" dumpbin /dependents "%TEST_BIN%"
+          if exist "%CUDA_DLL%" dumpbin /dependents "%CUDA_DLL%"
+          if exist "%TEST_BIN%" pwsh -NoProfile -Command "& $env:TEST_BIN; $c = $LASTEXITCODE; Write-Host ('test-flat-kv-pool exit=' + $c + (' (0x{0:X8})' -f ($c -band 0xFFFFFFFF)))"
+          exit /b %RC%
+          :win_build_ok
 
       - name: Package release zip
         shell: pwsh
